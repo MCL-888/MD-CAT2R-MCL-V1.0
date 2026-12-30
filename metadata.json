@@ -1,0 +1,8 @@
+{
+  "name": "Remix MD CAT2R MCL V1.0 · Refacciones MD",
+  "description": "Catálogos de Refacciones MD.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
