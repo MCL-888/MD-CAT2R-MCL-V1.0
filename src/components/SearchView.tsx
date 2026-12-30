@@ -37,6 +37,7 @@ interface SearchViewProps {
   onOpenOccurrence: (occ: PartOccurrence, group: PartSearchGroup) => void;
   onExportOccurrence: (occ: PartOccurrence, group: PartSearchGroup) => void;
   onBrowseCatalogs: () => void;
+  onOpenSettings?: () => void;
   onSelectQueryCode: (code: string) => void;
   onNotify?: (msg: string) => void;
 }
@@ -81,6 +82,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
   onOpenOccurrence,
   onExportOccurrence,
   onBrowseCatalogs,
+  onOpenSettings,
   onSelectQueryCode,
   onNotify,
 }) => {
@@ -334,27 +336,48 @@ export const SearchView: React.FC<SearchViewProps> = ({
             )}
           </div>
 
-          <div className="card cyan">
-            <div className="sec-head" style={{marginBottom: '8px'}}>
-              <h2 className="sec-title">Consultas rápidas de prueba</h2>
-              <span className="badge b-cyan">Índice offline listo</span>
-            </div>
-            <p style={{margin: '0 0 10px 0', fontSize: '13px', color: 'var(--muted)'}}>
-              Toca cualquiera de estas búsquedas para probar el índice de refacciones, abrir láminas ilustradas y generar fichas HD.
-            </p>
-            <div style={{display: 'flex', flexWrap: 'wrap', gap: '8px'}}>
-              {QUICK_EXAMPLES.map((ex) => (
+          {index.catalogs.length === 0 ? (
+            <div className="card cyan">
+              <div className="sec-head" style={{marginBottom: '6px'}}>
+                <h2 className="sec-title">Listo para cargar tus catálogos</h2>
+                <span className="badge b-neutral">Biblioteca limpia</span>
+              </div>
+              <p style={{margin: '0 0 12px 0', fontSize: '13.5px', color: 'var(--muted)'}}>
+                No hay catálogos cargados todavía. Conecta Google Drive o importa tus archivos JSON desde <strong>Ajustes</strong> para empezar con una biblioteca organizada.
+              </p>
+              {onOpenSettings && (
                 <button
-                  key={ex.code}
                   type="button"
-                  className="btn btn-sec btn-sm"
-                  onClick={() => onQueryChange(ex.code)}
+                  className="btn btn-pri"
+                  onClick={onOpenSettings}
                 >
-                  {ex.label}
+                  Ir a Ajustes e importar catálogos
                 </button>
-              ))}
+              )}
             </div>
-          </div>
+          ) : (
+            <div className="card cyan">
+              <div className="sec-head" style={{marginBottom: '8px'}}>
+                <h2 className="sec-title">Consultas rápidas</h2>
+                <span className="badge b-cyan">Índice offline listo</span>
+              </div>
+              <p style={{margin: '0 0 10px 0', fontSize: '13px', color: 'var(--muted)'}}>
+                Toca cualquiera de estas búsquedas para consultar refacciones, abrir láminas ilustradas y generar fichas HD.
+              </p>
+              <div style={{display: 'flex', flexWrap: 'wrap', gap: '8px'}}>
+                {QUICK_EXAMPLES.map((ex) => (
+                  <button
+                    key={ex.code}
+                    type="button"
+                    className="btn btn-sec btn-sm"
+                    onClick={() => onQueryChange(ex.code)}
+                  >
+                    {ex.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </>
       )}
 

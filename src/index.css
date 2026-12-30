@@ -79,6 +79,8 @@ html, body {
   color: var(--text);
   font-family: var(--font-body);
   -webkit-font-smoothing: antialiased;
+  -webkit-text-size-adjust: 100%;
+  overscroll-behavior-y: none;
 }
 button, input, select, textarea { font-family: inherit; color: inherit; touch-action: manipulation; }
 .hidden { display: none !important; }
@@ -91,7 +93,7 @@ button, input, select, textarea { font-family: inherit; color: inherit; touch-ac
 .topbar {
   background: var(--navy);
   color: #fff;
-  padding: calc(env(safe-area-inset-top) + 9px) 14px 9px 14px;
+  padding: calc(env(safe-area-inset-top) + 9px) max(14px, env(safe-area-inset-right)) 9px max(14px, env(safe-area-inset-left));
   border-bottom: 1px solid rgba(255, 255, 255, 0.12);
   display: flex;
   align-items: center;
@@ -199,7 +201,7 @@ button, input, select, textarea { font-family: inherit; color: inherit; touch-ac
   flex-shrink: 0;
   background: var(--surface);
   border-right: 1px solid var(--border);
-  padding: 10px 6px;
+  padding: 10px 6px calc(env(safe-area-inset-bottom) + 10px) max(6px, env(safe-area-inset-left));
   flex-direction: column;
   gap: 6px;
   overflow-y: auto;
@@ -210,7 +212,7 @@ button, input, select, textarea { font-family: inherit; color: inherit; touch-ac
   flex-shrink: 0;
   background: var(--surface);
   border-top: 1px solid var(--border);
-  padding: 4px 2px calc(env(safe-area-inset-bottom) + 4px) 2px;
+  padding: 4px max(2px, env(safe-area-inset-right)) calc(env(safe-area-inset-bottom) + 4px) max(2px, env(safe-area-inset-left));
   z-index: 25;
 }
 .nav-btn {
@@ -701,7 +703,7 @@ html[data-theme="dark"] .chip.active { color: #7DD3FC; }
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 16px;
+  padding: calc(env(safe-area-inset-top) + 16px) max(16px, env(safe-area-inset-right)) calc(env(safe-area-inset-bottom) + 16px) max(16px, env(safe-area-inset-left));
   z-index: 60;
 }
 .modal-card {

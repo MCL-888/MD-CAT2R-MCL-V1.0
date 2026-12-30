@@ -843,33 +843,35 @@ export const PlateViewer: React.FC<PlateViewerProps> = ({
           </div>
         )}
 
-        <div className="viewer-controls" onClick={(e) => e.stopPropagation()}>
-          <button
-            type="button"
-            className="viewer-ctrl-btn"
-            aria-label="Alejar diagrama"
-            onClick={() => adjustZoom(-0.5)}
-          >
-            −
-          </button>
-          <span className="viewer-zoom-lbl">{Math.round(scale * 100)}%</span>
-          <button
-            type="button"
-            className="viewer-ctrl-btn"
-            aria-label="Acercar diagrama"
-            onClick={() => adjustZoom(0.5)}
-          >
-            +
-          </button>
-          <button
-            type="button"
-            className="viewer-ctrl-btn"
-            aria-label="Restablecer vista"
-            onClick={resetView}
-          >
-            1:1
-          </button>
-        </div>
+        {!loading && !imgError && imgUrl && (
+          <div className="viewer-controls" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              className="viewer-ctrl-btn"
+              aria-label="Alejar diagrama"
+              onClick={() => adjustZoom(-0.5)}
+            >
+              −
+            </button>
+            <span className="viewer-zoom-lbl">{Math.round(scale * 100)}%</span>
+            <button
+              type="button"
+              className="viewer-ctrl-btn"
+              aria-label="Acercar diagrama"
+              onClick={() => adjustZoom(0.5)}
+            >
+              +
+            </button>
+            <button
+              type="button"
+              className="viewer-ctrl-btn"
+              aria-label="Restablecer vista"
+              onClick={resetView}
+            >
+              1:1
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Barra de selección múltiple y señaladores */}

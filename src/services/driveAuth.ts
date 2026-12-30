@@ -17,7 +17,7 @@ const provider = new GoogleAuthProvider();
 for (const scope of DRIVE_SCOPES) {
   provider.addScope(scope);
 }
-// Allow selecting the Google account that owns or received the shared folder (e.g., macalmobile@gmail.com)
+// Allow selecting the Google account that owns or received the shared catalog folder
 provider.setCustomParameters({prompt: 'select_account'});
 
 // Access token is strictly cached in memory (never in localStorage or sessionStorage)

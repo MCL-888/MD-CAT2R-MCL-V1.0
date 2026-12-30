@@ -1,8 +1,9 @@
 import React, {useRef, useState} from 'react';
 import type {AppSettings, DiagramCacheStats, MasterCatalogIndex, OfflineDownloadState} from '../types/catalog';
-import {hashPin} from '../services/appSettings';
+import {hashPin, sanitizeBaseUrl, sanitizeSuiteUrl} from '../services/appSettings';
 import {computeOfflinePercent} from '../services/offlineHelpers';
 import {DriveImportPanel} from './DriveImportPanel';
+import {exportCatalogPackageZip, type CatalogZipExportProgress} from '../services/exportCatalogZip';
 import {formatBytes} from '../services/searchLogic';
 
 interface SettingsViewProps {
@@ -21,6 +22,7 @@ interface SettingsViewProps {
   onImportExtractedBundle: (bundle: MasterCatalogIndex, assets: Map<string, Blob>) => Promise<void>;
   onExportMasterIndex: () => void;
   onClearDiagramCache: () => Promise<void>;
+  onResetAllCatalogs: () => Promise<void>;
   onLockNow: () => void;
   notify: (msg: string) => void;
 }
@@ -41,6 +43,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onImportExtractedBundle,
   onExportMasterIndex,
   onClearDiagramCache,
+  onResetAllCatalogs,
   onLockNow,
   notify,
 }) => {
@@ -49,6 +52,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [lruMbInput, setLruMbInput] = useState(String(settings.lruMaxMb));
   const [loadingUrl, setLoadingUrl] = useState(false);
   const [clearingCache, setClearingCache] = useState(false);
+  const [confirmingReset, setConfirmingReset] = useState(false);
+  const [resettingAll, setResettingAll] = useState(false);
+  const [zipExporting, setZipExporting] = useState(false);
+  const [zipProgress, setZipProgress] = useState<CatalogZipExportProgress | null>(null);
+  const zipAbortRef = useRef<AbortController | null>(null);
   const [newPin, setNewPin] = useState('');
   const fileRef = useRef<HTMLInputElement | null>(null);
   const mergeFileRef = useRef<HTMLInputElement | null>(null);
@@ -59,7 +67,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       : 0;
 
   const handleSaveAndReload = async () => {
-    const clean = baseUrlInput.trim() || './catalog-data/';
+    const raw = baseUrlInput.trim();
+    const clean = sanitizeBaseUrl(raw || './catalog-data/');
+    if (raw && clean !== raw) {
+      notify('URL inválida: usa https://, http:// o una ruta relativa (./catalog-data/).');
+      setBaseUrlInput(clean);
+      return;
+    }
+    setBaseUrlInput(clean);
     onUpdateSettings({catalogBaseUrl: clean});
     setLoadingUrl(true);
     try {
@@ -98,9 +113,66 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
+  const handleConfirmResetAll = async () => {
+    setResettingAll(true);
+    try {
+      await onResetAllCatalogs();
+      setConfirmingReset(false);
+    } finally {
+      setResettingAll(false);
+    }
+  };
+
+  const handleExportZip = async () => {
+    if (zipExporting || index.catalogs.length === 0) return;
+    const controller = new AbortController();
+    zipAbortRef.current = controller;
+    setZipExporting(true);
+    setZipProgress({
+      phase: 'json',
+      done: 0,
+      total: 1 + index.catalogs.length,
+      packedFiles: 0,
+      missingImages: 0,
+      bytesPacked: 0,
+    });
+    try {
+      const res = await exportCatalogPackageZip(index, settings.catalogBaseUrl, {
+        signal: controller.signal,
+        onProgress: (p) => setZipProgress(p),
+      });
+      const missMsg =
+        res.missingImages > 0 ? ` (${res.missingImages} imagen/es faltantes)` : '';
+      notify(
+        `ZIP listo: ${res.filename} · ${res.imagesIncluded} imágenes · ${formatBytes(res.zipBytes)}${missMsg}`,
+      );
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        notify('Exportación ZIP cancelada.');
+      } else {
+        notify(`Error al generar ZIP: ${err?.message || 'desconocido'}`);
+      }
+    } finally {
+      zipAbortRef.current = null;
+      setZipExporting(false);
+      setZipProgress(null);
+    }
+  };
+
+  const handleCancelZip = () => {
+    zipAbortRef.current?.abort();
+  };
+
   const handleSaveSuiteUrl = () => {
-    onUpdateSettings({mdSuiteUrl: suiteUrlInput.trim()});
-    notify('URL de retorno a MD Suite guardada');
+    const raw = suiteUrlInput.trim();
+    const clean = sanitizeSuiteUrl(raw);
+    if (raw && !clean) {
+      notify('URL de MD Suite inválida: usa https:// o http://.');
+      return;
+    }
+    setSuiteUrlInput(clean);
+    onUpdateSettings({mdSuiteUrl: clean});
+    notify(clean ? 'URL de retorno a MD Suite guardada' : 'Enlace a MD Suite limpiado');
   };
 
   const handleSaveLru = () => {
@@ -143,7 +215,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <section className="card">
           <div className="sec-head">
             <h1 className="sec-title">Índice de Catálogos (IndexedDB)</h1>
-            <span className="badge b-ok tabular-nums">{index.catalogs.length} cargado(s)</span>
+            <span className={`badge ${index.catalogs.length > 0 ? 'b-ok' : 'b-neutral'} tabular-nums`}>
+              {index.catalogs.length} {index.catalogs.length === 1 ? 'cargado' : 'cargados'}
+            </span>
           </div>
           <p style={{fontSize: '12.5px', color: 'var(--muted)', margin: '0 0 10px 0'}}>
             Los datos se guardan en IndexedDB (nunca en <span className="mono">localStorage</span>). Compatible con Cloudflare Pages hoy y Cloudflare R2 mañana.
@@ -190,11 +264,74 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <button
             type="button"
             className="btn btn-sec btn-sm"
-            style={{width: '100%'}}
+            style={{width: '100%', marginBottom: '10px'}}
             onClick={() => fileRef.current?.click()}
           >
             Reemplazar índice completo (.json)
           </button>
+
+          <div className="subcard" style={{marginBottom: 0}}>
+            <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '4px'}}>
+              <strong style={{fontSize: '12.5px'}}>Paquete para Cloudflare R2 / Pages</strong>
+              <span className="badge b-info tabular-nums">{index.catalogs.length} {index.catalogs.length === 1 ? 'catálogo' : 'catálogos'}</span>
+            </div>
+            <p style={{fontSize: '12px', color: 'var(--muted)', margin: '0 0 8px 0'}}>
+              Empaqueta <span className="mono">catalog_index.json</span>, cada JSON individual, portadas y láminas WebP guardadas en un solo archivo ZIP listo para subir.
+            </p>
+            {zipExporting && zipProgress && (() => {
+              const pct = zipProgress.total > 0 ? Math.min(100, Math.round((zipProgress.done / zipProgress.total) * 100)) : 0;
+              return (
+                <div style={{marginBottom: '8px'}}>
+                  <div style={{height: '8px', background: 'var(--border)', borderRadius: '999px', overflow: 'hidden', marginBottom: '4px'}}>
+                    <div
+                      style={{
+                        width: `${pct}%`,
+                        height: '100%',
+                        background: 'var(--primary)',
+                        borderRadius: '999px',
+                        transition: 'width 150ms ease',
+                      }}
+                    />
+                  </div>
+                  <div className="tabular-nums" style={{fontSize: '11.5px', color: 'var(--muted)'}}>
+                    {zipProgress.phase === 'finalizing'
+                      ? 'Cerrando archivo ZIP…'
+                      : `Empaquetando ${zipProgress.done} / ${zipProgress.total} (${pct}%) · ${formatBytes(zipProgress.bytesPacked)}`}
+                    {zipProgress.missingImages > 0 ? ` · ${zipProgress.missingImages} sin imagen` : ''}
+                  </div>
+                </div>
+              );
+            })()}
+            {zipExporting ? (
+              <button
+                type="button"
+                className="btn btn-sec btn-sm"
+                style={{width: '100%'}}
+                onClick={handleCancelZip}
+              >
+                Cancelar exportación ZIP
+              </button>
+            ) : (
+              <div className="grid-2">
+                <button
+                  type="button"
+                  className="btn btn-pri btn-sm"
+                  disabled={index.catalogs.length === 0}
+                  onClick={() => void handleExportZip()}
+                >
+                  Exportar paquete ZIP
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sec btn-sm"
+                  disabled={index.catalogs.length === 0}
+                  onClick={onExportMasterIndex}
+                >
+                  Solo JSON
+                </button>
+              </div>
+            )}
+          </div>
           <input
             ref={mergeFileRef}
             type="file"
@@ -318,13 +455,49 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           <button
             type="button"
-            className="btn btn-red"
-            style={{width: '100%'}}
+            className="btn btn-sec"
+            style={{width: '100%', marginBottom: '8px'}}
             disabled={clearingCache || cacheStats.count === 0}
             onClick={() => void handleClearCache()}
           >
-            {clearingCache ? 'Limpiando caché…' : 'Limpiar caché de diagramas'}
+            {clearingCache ? 'Limpiando caché…' : 'Limpiar solo caché de diagramas'}
           </button>
+
+          {confirmingReset ? (
+            <div className="subcard" style={{marginBottom: 0, borderColor: 'var(--red)', background: 'var(--red-bg)'}}>
+              <p style={{fontSize: '12.5px', fontWeight: 700, color: 'var(--red-text)', margin: '0 0 8px 0'}}>
+                Se borrarán todos los catálogos, láminas guardadas y marcadores para empezar de cero. ¿Confirmar?
+              </p>
+              <div className="grid-2">
+                <button
+                  type="button"
+                  className="btn btn-red btn-sm"
+                  disabled={resettingAll}
+                  onClick={() => void handleConfirmResetAll()}
+                >
+                  {resettingAll ? 'Borrando…' : 'Sí, borrar todo'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sec btn-sm"
+                  disabled={resettingAll}
+                  onClick={() => setConfirmingReset(false)}
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-red"
+              style={{width: '100%'}}
+              disabled={resettingAll || (index.catalogs.length === 0 && cacheStats.count === 0)}
+              onClick={() => setConfirmingReset(true)}
+            >
+              Borrar todos los catálogos y empezar de cero
+            </button>
+          )}
         </section>
 
         {/* Integración MD Suite & Apariencia */}
@@ -377,7 +550,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </span>
           </div>
           <p style={{fontSize: '12.5px', color: 'var(--muted)', margin: '0 0 10px 0'}}>
-            Protege el acceso en dispositivos compartidos con un PIN local cifrado (SHA-256).
+            Protege el acceso en dispositivos compartidos con un PIN local cifrado (PBKDF2-SHA256 con sal aleatoria).
           </p>
 
           <label htmlFor="newPinInput" className="field-lbl">
@@ -388,6 +561,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               id="newPinInput"
               type="password"
               inputMode="numeric"
+              autoComplete="new-password"
               maxLength={8}
               className="inp mono"
               placeholder="••••"

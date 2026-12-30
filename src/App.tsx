@@ -21,6 +21,7 @@ const SettingsView = lazy(() =>
 import {applyTheme, loadAppSettings, saveAppSettings} from './services/appSettings';
 import {
   clearDiagramCache,
+  ensureCleanCatalogEpoch,
   fetchAndStoreIndexFromUrl,
   getCachedDiagramKeys,
   getCachedDiagramObjectUrl,
@@ -29,18 +30,23 @@ import {
   getStoredMasterIndex,
   mergeCatalogIntoIndex,
   prefetchAllCatalogAssets,
+  resetAllCatalogData,
   saveImportedAssetsToCache,
   saveMasterIndex,
 } from './services/catalogStore';
+import {triggerBlobDownload} from './services/exportCatalogZip';
 import {collectCatalogAssetPaths, computeOfflineCoverage} from './services/offlineHelpers';
 import {renderTechnicalCardPng} from './services/exportCardHd';
 import {
   buildLookupMaps,
   buildPartGroupForCode,
   countUnsupportedNon2RCatalogs,
+  createEmptyMasterIndex,
   parseCodeFromQueryString,
   validateMasterIndex,
 } from './services/searchLogic';
+
+const MAX_JSON_IMPORT_BYTES = 25 * 1024 * 1024;
 import type {
   ActiveTab,
   AppSettings,
@@ -173,18 +179,27 @@ export default function App() {
       setLoadingIndex(true);
       setIndexError('');
       try {
-        const stored = await getStoredMasterIndex();
-        if (stored && stored.catalogs.length > 0) {
-          if (!cancelled) {
-            setIndex(stored);
-            setLoadingIndex(false);
+        const wasReset = await ensureCleanCatalogEpoch();
+        if (!wasReset) {
+          const stored = await getStoredMasterIndex();
+          if (stored && stored.catalogs.length > 0) {
+            if (!cancelled) {
+              setIndex(stored);
+              setLoadingIndex(false);
+            }
+            void refreshCacheStats(settings.lruMaxMb);
+            return;
           }
-          void refreshCacheStats(settings.lruMaxMb);
-          return;
         }
-        const fetched = await fetchAndStoreIndexFromUrl(settings.catalogBaseUrl);
-        if (!cancelled) {
-          setIndex(fetched);
+        try {
+          const fetched = await fetchAndStoreIndexFromUrl(settings.catalogBaseUrl);
+          if (!cancelled) {
+            setIndex(fetched);
+          }
+        } catch {
+          if (!cancelled) {
+            setIndex(createEmptyMasterIndex());
+          }
         }
         void refreshCacheStats(settings.lruMaxMb);
       } catch (err: any) {
@@ -250,6 +265,10 @@ export default function App() {
   const handleImportJsonFile = useCallback(
     async (file: File) => {
       try {
+        if (file.size > MAX_JSON_IMPORT_BYTES) {
+          notify('El archivo JSON supera el límite permitido (25 MB).');
+          return;
+        }
         const text = await file.text();
         const raw = JSON.parse(text);
         const droppedNon2R = countUnsupportedNon2RCatalogs(raw);
@@ -263,7 +282,7 @@ export default function App() {
           droppedNon2R > 0
             ? ` (se omitieron ${droppedNon2R} ${droppedNon2R === 1 ? 'catálogo' : 'catálogos'} no 2R)`
             : '';
-        notify(`Importado: ${parsed.catalogs.length} catálogos y ${parsed.parts.length} piezas${suffix}`);
+        notify(`Importado: ${parsed.catalogs.length} ${parsed.catalogs.length === 1 ? 'catálogo' : 'catálogos'} y ${parsed.parts.length} piezas${suffix}`);
       } catch (err: any) {
         notify(`JSON inválido: ${err?.message || 'no se pudo importar'}`);
       }
@@ -274,6 +293,10 @@ export default function App() {
   const handleMergeJsonFile = useCallback(
     async (file: File) => {
       try {
+        if (file.size > MAX_JSON_IMPORT_BYTES) {
+          notify('El archivo JSON supera el límite permitido (25 MB).');
+          return;
+        }
         const text = await file.text();
         const raw = JSON.parse(text);
         const droppedNon2R = countUnsupportedNon2RCatalogs(raw);
@@ -285,7 +308,7 @@ export default function App() {
         if (updatedCount > 0) details.push(`${updatedCount} actualizado${updatedCount === 1 ? '' : 's'}`);
         if (droppedNon2R > 0) details.push(`${droppedNon2R} omitido${droppedNon2R === 1 ? '' : 's'} (no 2R)`);
         const suffix = details.length > 0 ? ` (${details.join(', ')})` : '';
-        notify(`Índice fusionado: ${merged.catalogs.length} catálogos, ${merged.parts.length} piezas${suffix}`);
+        notify(`Índice fusionado: ${merged.catalogs.length} ${merged.catalogs.length === 1 ? 'catálogo' : 'catálogos'}, ${merged.parts.length} piezas${suffix}`);
       } catch (err: any) {
         notify(`JSON inválido al fusionar: ${err?.message || 'revisa el archivo'}`);
       }
@@ -331,17 +354,9 @@ export default function App() {
 
   const handleExportMasterIndex = useCallback(() => {
     if (!index) return;
-    const json = JSON.stringify(index);
-    const blob = new Blob([json], {type: 'application/json'});
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'catalog_index.json';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    notify(`Descargado catalog_index.json (${index.catalogs.length} catálogos, ${index.parts.length} piezas).`);
+    const blob = new Blob([JSON.stringify(index)], {type: 'application/json'});
+    triggerBlobDownload(blob, 'catalog_index.json');
+    notify(`Descargado catalog_index.json (${index.catalogs.length} ${index.catalogs.length === 1 ? 'catálogo' : 'catálogos'}, ${index.parts.length} piezas).`);
   }, [index, notify]);
 
   const handleClearDiagramCache = useCallback(async () => {
@@ -359,6 +374,29 @@ export default function App() {
     await refreshCacheStats(settings.lruMaxMb);
     notify('Caché de diagramas WebP limpiada. El índice se conserva intacto.');
   }, [refreshCacheStats, settings.lruMaxMb, offlineAssetPaths.length, notify]);
+
+  const handleResetAllCatalogs = useCallback(async () => {
+    offlineAbortRef.current?.abort();
+    const empty = await resetAllCatalogData();
+    indexRef.current = empty;
+    setIndex(empty);
+    setSelectedCatalogId('');
+    setActivePlateId('');
+    setHighlightCode('');
+    setQuery('');
+    setModelFamily('ALL');
+    setOfflineCachedCount(0);
+    setOfflineDownload({
+      running: false,
+      done: 0,
+      total: 0,
+      skipped: 0,
+      failed: 0,
+      bytesDownloaded: 0,
+    });
+    await refreshCacheStats(settings.lruMaxMb);
+    notify('Todos los catálogos, diagramas y marcadores fueron eliminados. Listo para una carga nueva.');
+  }, [refreshCacheStats, settings.lruMaxMb, notify]);
 
   const handleDownloadAllOffline = useCallback(async () => {
     if (!index || offlineDownload.running) return;
@@ -593,6 +631,7 @@ export default function App() {
                     void handleExportCard(occ.entry, occ.catalog, occ.plate, grp)
                   }
                   onBrowseCatalogs={() => setActiveTab('catalogos')}
+                  onOpenSettings={() => setActiveTab('ajustes')}
                   onSelectQueryCode={(code) => {
                     setQuery(code);
                     setActiveTab('buscar');
@@ -647,6 +686,7 @@ export default function App() {
                       setQuery(code);
                       setActiveTab('buscar');
                     }}
+                    onOpenSettings={() => setActiveTab('ajustes')}
                     onNotify={notify}
                   />
                 </Suspense>
@@ -735,6 +775,7 @@ export default function App() {
                     onImportExtractedBundle={handleImportExtractedBundle}
                     onExportMasterIndex={handleExportMasterIndex}
                     onClearDiagramCache={handleClearDiagramCache}
+                    onResetAllCatalogs={handleResetAllCatalogs}
                     onLockNow={() => setUnlocked(false)}
                     notify={notify}
                   />

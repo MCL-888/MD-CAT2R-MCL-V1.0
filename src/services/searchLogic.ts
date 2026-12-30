@@ -46,21 +46,49 @@ export function getPrimaryQty(qty?: PartQty): string {
   return '—';
 }
 
+export function createEmptyMasterIndex(): MasterCatalogIndex {
+  return {
+    schemaVersion: 1,
+    generatedAt: new Date().toISOString(),
+    catalogs: [],
+    plates: [],
+    parts: [],
+    replacements: [],
+    kits: [],
+  };
+}
+
 export function resolveCatalogBaseUrl(configured?: string): string {
   const raw = String(configured || '').trim() || './catalog-data/';
+  if (/^(javascript|vbscript|data):/i.test(raw) || raw.startsWith('//')) {
+    return './catalog-data/';
+  }
   return raw.endsWith('/') ? raw : `${raw}/`;
 }
 
 export function resolveCatalogAssetUrl(baseUrl: string, relativePath: string): string {
-  const cleanRel = String(relativePath || '').replace(/^\/+/, '');
-  if (/^https?:\/\//i.test(cleanRel) || cleanRel.startsWith('data:') || cleanRel.startsWith('blob:')) {
-    return cleanRel;
+  const rawRel = String(relativePath || '').trim();
+  if (!rawRel) return resolveCatalogBaseUrl(baseUrl);
+  if (/^(javascript|vbscript):/i.test(rawRel) || /^data:(?!image\/(?:webp|png|jpeg|gif);)/i.test(rawRel)) {
+    return resolveCatalogBaseUrl(baseUrl);
   }
-  return `${resolveCatalogBaseUrl(baseUrl)}${cleanRel}`;
+  if (/^https?:\/\//i.test(rawRel) || rawRel.startsWith('blob:') || /^data:image\/(?:webp|png|jpeg|gif);/i.test(rawRel)) {
+    return rawRel;
+  }
+  const safeRel = rawRel
+    .replace(/\\/g, '/')
+    .replace(/^\/+/, '')
+    .split('/')
+    .filter((seg) => seg && seg !== '.' && seg !== '..')
+    .join('/');
+  return `${resolveCatalogBaseUrl(baseUrl)}${safeRel}`;
 }
 
 export function resolveIndexUrl(baseUrl: string): string {
   const clean = String(baseUrl || '').trim() || './catalog-data/';
+  if (/^(javascript|vbscript|data):/i.test(clean) || clean.startsWith('//')) {
+    return './catalog-data/catalog_index.json';
+  }
   if (/\.json(\?.*)?$/i.test(clean)) {
     return clean;
   }
@@ -106,16 +134,209 @@ export function inferCatalogDisplayName(
   return rev && !base.includes(rev) ? `${base} (${rev})` : base;
 }
 
+const KNOWN_2R_FAMILIES: Array<{pattern: RegExp; family: string}> = [
+  {pattern: /\bdominar\b/i, family: 'Dominar'},
+  {pattern: /\bavenger\b/i, family: 'Avenger'},
+  {pattern: /\bpulsar\b/i, family: 'Pulsar'},
+  {pattern: /\bdiscover\b/i, family: 'Discover'},
+  {pattern: /\bplatina\b/i, family: 'Platina'},
+  {pattern: /\bboxer\b/i, family: 'Boxer'},
+  {pattern: /\brouser\b/i, family: 'Rouser'},
+  {pattern: /\bfreedom\b/i, family: 'Freedom'},
+  {pattern: /\bcheetah\b/i, family: 'Cheetah'},
+  {pattern: /\bchetak\b/i, family: 'Chetak'},
+  {pattern: /\bct\s*[-]?\s*(?:100|110|125)\b/i, family: 'CT'},
+  {pattern: /\bct\b/i, family: 'CT'},
+  {pattern: /\bv\s*[-]?\s*(?:12|15)\b/i, family: 'V'},
+  {pattern: /\bcruise\b/i, family: 'Avenger'},
+  {pattern: /\b(?:ns|rs|as)\s*[-]?\s*(?:125|150|160|200|400)\b/i, family: 'Pulsar'},
+  {pattern: /\bbm\s*[-]?\s*(?:100|125|150)\b/i, family: 'Boxer'},
+];
+
+const BOILERPLATE_PREFIX_RE =
+  /^(?:(?:spare\s+parts?\s+catalog(?:ue)?|parts?\s+catalog(?:ue)?|parts?\s+list|cat[aá]logo(?:\s+de\s+(?:partes|refacciones|piezas))?|manual(?:\s+de\s+(?:partes|refacciones))?|lista\s+de\s+(?:partes|refacciones)|refacciones(?:\s+md|\s+2r)?|md\s+suite(?:\s+mcl)?|bajaj(?:\s+auto(?:\s+ltd\.?)?)?|motorcycle|motocicleta|moto|edici[oó]n|edition|rev(?:isi[oó]n|\.)?|versi[oó]n|modelo|model|doc(?:umento|\.)?(?:\s+no\.?)?|2r|es|en|de|del|para)\b[\s:._\-–—·/]*)+/i;
+
+const BOILERPLATE_SUFFIX_RE =
+  /(?:[\s:._\-–—·/]*(?:\b(?:spare\s+parts?\s+catalog(?:ue)?|parts?\s+catalog(?:ue)?|parts?\s+list|cat[aá]logo(?:\s+de\s+(?:partes|refacciones|piezas))?|refacciones(?:\s+md|\s+2r)?|md\s+suite(?:\s+mcl)?|bajaj(?:\s+auto(?:\s+ltd\.?)?)?|es|en|rev(?:isi[oó]n|\.)?)\b))+$/i;
+
+const BOILERPLATE_ONLY_WORDS = new Set([
+  'bajaj',
+  'auto',
+  'ltd',
+  'catalogo',
+  'catálogo',
+  'spare',
+  'parts',
+  'part',
+  'catalogue',
+  'catalog',
+  'list',
+  'lista',
+  'partes',
+  'refacciones',
+  'piezas',
+  'manual',
+  'md',
+  'suite',
+  'mcl',
+  '2r',
+  'es',
+  'en',
+  'moto',
+  'motorcycle',
+  'motocicleta',
+  'edicion',
+  'edición',
+  'edition',
+  'revision',
+  'revisión',
+  'rev',
+  'index',
+  'indice',
+  'índice',
+  'contents',
+  'fecha',
+  'date',
+  'modelo',
+  'model',
+  'doc',
+  'documento',
+  'pagina',
+  'página',
+  'page',
+  'lamina',
+  'lámina',
+  'copyright',
+  'confidential',
+  'de',
+  'del',
+  'para',
+]);
+
+export function detectKnown2RFamily(raw: string): string {
+  const cleaned = cleanPrintableText(raw);
+  if (!cleaned) return '';
+  for (const entry of KNOWN_2R_FAMILIES) {
+    if (entry.pattern.test(cleaned)) return entry.family;
+  }
+  return '';
+}
+
+export function stripCatalogBoilerplate(raw: string): string {
+  let text = cleanPrintableText(raw);
+  if (!text) return '';
+  let prev = '';
+  while (text && text !== prev) {
+    prev = text;
+    text = text.replace(BOILERPLATE_PREFIX_RE, '').replace(BOILERPLATE_SUFFIX_RE, '').trim();
+  }
+  return text.replace(/^[\s:._\-–—·/]+|[\s:._\-–—·/]+$/g, '').trim();
+}
+
+export interface MotorcycleDescriptor {
+  display: string;
+  modelFamily: string;
+  version: string;
+  knownFamily: boolean;
+  variantScore: number;
+}
+
+export function countMotorcycleVariantTokens(raw: string): number {
+  const cleaned = cleanPrintableText(raw);
+  if (!cleaned) return 0;
+  let score = 0;
+  if (/\b(?:100|110|125|135|150|160|180|200|220|250|400)(?:\s*cc)?\b/i.test(cleaned)) {
+    score += 3;
+  }
+  const variants = cleaned.match(
+    /\b(?:ns|rs|as|ug\s*\d*|bm|bs\s*(?:iii|iv|vi|3|4|6)|dts-?i|efi|fi|abs|ks|es|st|dls|street|cruise|neon|twin|spark|pro|max|plus|dx|dt|s|r|f|n|v\d+)\b/gi,
+  );
+  if (variants) score += Math.min(6, variants.length * 2);
+  return score;
+}
+
+export function extractMotorcycleDescriptor(raw: string): MotorcycleDescriptor {
+  const stripped = stripCatalogBoilerplate(raw);
+  const base = stripped || cleanPrintableText(raw);
+  const known = detectKnown2RFamily(base) || detectKnown2RFamily(raw);
+  const words = base.split(/\s+/).filter(Boolean);
+
+  let modelFamily = known;
+  let version = '';
+
+  if (known) {
+    const famIdx = words.findIndex((w) => normalizeText(w) === normalizeText(known));
+    if (famIdx >= 0) {
+      const displaySlice = words.slice(famIdx).join(' ').trim();
+      version = words.slice(famIdx + 1).join(' ').trim();
+      return {
+        display: displaySlice || base,
+        modelFamily: known,
+        version,
+        knownFamily: true,
+        variantScore: countMotorcycleVariantTokens(displaySlice || base),
+      };
+    }
+    return {
+      display: base,
+      modelFamily: known,
+      version: words.join(' ').trim(),
+      knownFamily: true,
+      variantScore: countMotorcycleVariantTokens(base),
+    };
+  }
+
+  const meaningfulIdx = words.findIndex((w) => {
+    const nw = normalizeText(w).replace(/[^a-z0-9]/g, '');
+    return nw.length >= 2 && !BOILERPLATE_ONLY_WORDS.has(nw) && !/^20\d{2}$/.test(nw);
+  });
+  if (meaningfulIdx >= 0) {
+    const chosen = words[meaningfulIdx];
+    modelFamily = chosen.charAt(0).toUpperCase() + chosen.slice(1);
+    version = words.slice(meaningfulIdx + 1).join(' ').trim();
+    const display = words.slice(meaningfulIdx).join(' ').trim();
+    return {
+      display,
+      modelFamily,
+      version,
+      knownFamily: false,
+      variantScore: countMotorcycleVariantTokens(display),
+    };
+  }
+
+  return {
+    display: base,
+    modelFamily: 'Otros',
+    version: '',
+    knownFamily: false,
+    variantScore: 0,
+  };
+}
+
 export function inferModelFamily(catalog: Pick<CatalogMeta, 'modelFamily' | 'name' | 'id'>): string {
   const explicit = cleanPrintableText(catalog.modelFamily);
-  if (/[a-zA-Z0-9áéíóúÁÉÍÓÚñÑ]{2,}/.test(explicit)) return explicit;
-  const cleanedName = cleanPrintableText(catalog.name)
+  const explicitNorm = normalizeText(explicit).replace(/[^a-z0-9]/g, '');
+  if (
+    explicit &&
+    /[a-zA-Z0-9áéíóúÁÉÍÓÚñÑ]{2,}/.test(explicit) &&
+    !BOILERPLATE_ONLY_WORDS.has(explicitNorm)
+  ) {
+    const knownExplicit = detectKnown2RFamily(explicit);
+    return knownExplicit || explicit;
+  }
+
+  const fromName = cleanPrintableText(catalog.name)
     .replace(/\(20\d{2}(?:[-_ ]\d{2})?\)/g, '')
     .replace(/[-_]+/g, ' ')
     .trim();
-  const candidate =
-    (/[a-zA-Z0-9áéíóúÁÉÍÓÚñÑ]{2,}/.test(cleanedName) ? cleanedName : humanizeCatalogId(catalog.id || '')) ||
-    '';
+  const fromId = humanizeCatalogId(catalog.id || '');
+  const known = detectKnown2RFamily(fromName) || detectKnown2RFamily(fromId);
+  if (known) return known;
+
+  const candidate = (/[a-zA-Z0-9áéíóúÁÉÍÓÚñÑ]{2,}/.test(fromName) ? fromName : fromId) || '';
+  const desc = extractMotorcycleDescriptor(candidate);
+  if (desc.modelFamily && desc.modelFamily !== 'Otros') return desc.modelFamily;
+
   const firstWord = candidate.split(/\s+/).find((w) => /[a-zA-Z0-9áéíóúÁÉÍÓÚñÑ]{2,}/.test(w)) || 'Otros';
   return firstWord.charAt(0).toUpperCase() + firstWord.slice(1);
 }
@@ -178,26 +399,51 @@ export function validateMasterIndex(data: unknown): MasterCatalogIndex {
     });
   const allowedPlateIds = new Set(allowedPlates.map((pl) => pl.id));
 
+  const droppedByCatalog = new Map<string, number>();
+  const cleanedParts = obj.parts
+    .filter((p) => {
+      if (!allowedCatalogIds.has(p.catalogId) || !allowedPlateIds.has(p.plateId)) return false;
+      const normCode = normalizePartCode(p.code);
+      const fig = String(p.figNo || '').trim();
+      const dEs = cleanPrintableText(p.descEs);
+      const dEn = cleanPrintableText(p.descEn);
+      // Drop phantom rows produced by older parser when English descriptions shifted left into x < 515
+      if (!fig && !/\d/.test(normCode) && !dEs && !dEn && normCode.length >= 6) {
+        droppedByCatalog.set(p.catalogId, (droppedByCatalog.get(p.catalogId) || 0) + 1);
+        return false;
+      }
+      return true;
+    })
+    .map((p) => {
+      const qty = p.qty || {};
+      const hasStd = isQtyActive(qty.std);
+      return {
+        ...p,
+        code: normalizePartCode(p.code),
+        qty: hasStd ? {std: String(qty.std).trim(), ...qty} : qty,
+        lpgOnly:
+          typeof p.lpgOnly === 'boolean'
+            ? p.lpgOnly
+            : !hasStd && !isQtyActive(qty.pet) && !isQtyActive(qty.cng) && isQtyActive(qty.lpg),
+      };
+    });
+
+  const healedCatalogs =
+    droppedByCatalog.size === 0
+      ? allowedCatalogs
+      : allowedCatalogs.map((c) => {
+          const dropped = droppedByCatalog.get(c.id);
+          if (!dropped) return c;
+          const actualCount = cleanedParts.filter((p) => p.catalogId === c.id).length;
+          return {...c, partCount: actualCount};
+        });
+
   return {
     schemaVersion: 1,
     generatedAt: typeof obj.generatedAt === 'string' ? obj.generatedAt : new Date().toISOString(),
-    catalogs: sortCatalogsByFamily(allowedCatalogs),
+    catalogs: sortCatalogsByFamily(healedCatalogs),
     plates: allowedPlates,
-    parts: obj.parts
-      .filter((p) => allowedCatalogIds.has(p.catalogId) && allowedPlateIds.has(p.plateId))
-      .map((p) => {
-        const qty = p.qty || {};
-        const hasStd = isQtyActive(qty.std);
-        return {
-          ...p,
-          code: normalizePartCode(p.code),
-          qty: hasStd ? {std: String(qty.std).trim(), ...qty} : qty,
-          lpgOnly:
-            typeof p.lpgOnly === 'boolean'
-              ? p.lpgOnly
-              : !hasStd && !isQtyActive(qty.pet) && !isQtyActive(qty.cng) && isQtyActive(qty.lpg),
-        };
-      }),
+    parts: cleanedParts,
     replacements: Array.isArray(obj.replacements)
       ? obj.replacements
           .filter((r) => allowedCatalogIds.has(r.catalogId))

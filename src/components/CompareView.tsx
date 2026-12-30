@@ -33,6 +33,7 @@ interface CompareViewProps {
   maps: PrecomputedMaps;
   onOpenOccurrence: (occ: PartOccurrence, origin: 'comparar') => void;
   onSearchCode: (code: string) => void;
+  onOpenSettings?: () => void;
   onNotify?: (msg: string) => void;
 }
 
@@ -69,6 +70,7 @@ export const CompareView: React.FC<CompareViewProps> = ({
   maps,
   onOpenOccurrence,
   onSearchCode,
+  onOpenSettings,
   onNotify,
 }) => {
   const [mode, setMode] = useState<MatrixMode>('vs_base');
@@ -257,11 +259,18 @@ export const CompareView: React.FC<CompareViewProps> = ({
             )}
           </div>
           <h1 className="sec-title" style={{fontSize: '22px', marginBottom: '6px'}}>
-            Carga un segundo catálogo 2R para comparar piezas compartidas
+            {loaded
+              ? 'Carga un segundo catálogo 2R para comparar piezas compartidas'
+              : 'Carga al menos dos catálogos 2R para comparar'}
           </h1>
-          <p style={{margin: 0, fontSize: '13.5px', color: 'var(--muted)', maxWidth: '720px'}}>
-            Cuando agregues más modelos o versiones 2R desde <strong>Ajustes → Agregar / fusionar JSON</strong>, aquí podrás cruzar automáticamente códigos compartidos entre familias y sistemas de motocicleta.
+          <p style={{margin: onOpenSettings ? '0 0 12px 0' : 0, fontSize: '13.5px', color: 'var(--muted)', maxWidth: '720px'}}>
+            Cuando agregues modelos o versiones 2R desde <strong>Ajustes → Importar desde Drive / JSON</strong>, aquí podrás cruzar automáticamente códigos compartidos entre familias y sistemas de motocicleta.
           </p>
+          {onOpenSettings && (
+            <button type="button" className="btn btn-pri btn-sm" onClick={onOpenSettings}>
+              Ir a Ajustes e importar
+            </button>
+          )}
         </div>
 
         <div className="card" style={{padding: '14px 16px'}}>

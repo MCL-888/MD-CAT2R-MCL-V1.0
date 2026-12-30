@@ -124,12 +124,7 @@ export default defineConfig(() => {
             return;
           }
           const distDir = path.resolve(import.meta.dirname, 'dist');
-          const srcAssets = path.resolve(import.meta.dirname, 'src/assets');
-          const distAssets = path.resolve(distDir, 'src/assets');
-          if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
-            fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
-          }
-          // Strip unreferenced raw uploaded PDFs from production build output (saves ~118 MB)
+          // Strip unreferenced raw uploaded screenshots/PDFs from production build output
           const distAistudio = path.resolve(distDir, 'assets/aistudio');
           if (fs.existsSync(distAistudio)) {
             fs.rmSync(distAistudio, {recursive: true, force: true});

@@ -546,7 +546,25 @@ export const CatalogBrowser: React.FC<CatalogBrowserProps> = ({
         </div>
       </div>
 
-      {visibleCatalogs.length === 0 ? (
+      {index.catalogs.length === 0 ? (
+        <div className="card cyan">
+          <div className="sec-title" style={{marginBottom: '6px'}}>
+            Sin catálogos cargados
+          </div>
+          <p style={{margin: '0 0 12px 0', fontSize: '13.5px', color: 'var(--muted)'}}>
+            Tu biblioteca está limpia y lista para organizar. Importa tus PDFs desde Google Drive o agrega un archivo JSON desde <strong>Ajustes</strong>.
+          </p>
+          {onOpenDriveImport && (
+            <button
+              type="button"
+              className="btn btn-pri"
+              onClick={onOpenDriveImport}
+            >
+              Importar desde Drive / Ajustes
+            </button>
+          )}
+        </div>
+      ) : visibleCatalogs.length === 0 ? (
         <div className="card amber">
           <div className="sec-title" style={{marginBottom: '4px'}}>
             No hay catálogos que coincidan con el filtro

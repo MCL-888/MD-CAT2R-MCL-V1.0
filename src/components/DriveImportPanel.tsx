@@ -30,6 +30,7 @@ type QueueFilter = 'all' | 'pending' | 'errors';
 interface QueueRowState {
   status: RowStatus;
   detail?: string;
+  catalogLabel?: string;
 }
 
 interface SavedFolderRef {
@@ -110,7 +111,7 @@ export const DriveImportPanel: React.FC<DriveImportPanelProps> = ({
   const [signingIn, setSigningIn] = useState(false);
   const [authNotice, setAuthNotice] = useState('');
 
-  // Drive navigation state (default to Shared folders where alberto.macalb@gmail.com shared the folder)
+  // Drive navigation state (default to Shared folders for catalog imports)
   const [sourceTab, setSourceTab] = useState<'my_drive' | 'shared'>('shared');
   const [breadcrumbs, setBreadcrumbs] = useState<Breadcrumb[]>([
     {id: 'shared', name: 'Compartidas conmigo'},
@@ -305,11 +306,16 @@ export const DriveImportPanel: React.FC<DriveImportPanelProps> = ({
 
           await onImportExtractedBundle(extracted.bundle, extracted.assets);
           imported += 1;
+          const imgNote =
+            extracted.imagesExtractedCount < extracted.catalogMeta.plateCount
+              ? ` · ${extracted.imagesExtractedCount}/${extracted.catalogMeta.plateCount} img.`
+              : '';
           setRowStates((prev) => ({
             ...prev,
             [file.id]: {
               status: 'imported',
-              detail: `${extracted.catalogMeta.plateCount} lám. · ${extracted.catalogMeta.partCount} pzas.`,
+              detail: `${extracted.catalogMeta.plateCount} lám. · ${extracted.catalogMeta.partCount} pzas.${imgNote}`,
+              catalogLabel: extracted.catalogMeta.name,
             },
           }));
         } catch (err: any) {
@@ -746,7 +752,7 @@ export const DriveImportPanel: React.FC<DriveImportPanelProps> = ({
           <div className="drive-connect-info">
             <div className="drive-connect-title">Conecta tu cuenta de Google Drive</div>
             <p className="drive-connect-desc">
-              Inicia sesión con <strong>macalmobile@gmail.com</strong> para abrir automáticamente la carpeta compartida desde <strong>alberto.macalb@gmail.com</strong> e importar todos los PDFs pendientes en solo lectura, sin modificar ni borrar archivos.
+              Inicia sesión con tu cuenta de Google para abrir tu carpeta de catálogos o carpetas compartidas e importar los PDFs en modo solo lectura, sin modificar ni borrar archivos.
             </p>
             {authNotice && (
               <div className="drive-notice" role="alert">
@@ -1205,9 +1211,15 @@ export const DriveImportPanel: React.FC<DriveImportPanelProps> = ({
                               </div>
                             </td>
                             <td className="drive-meta-cell drive-col-hide-sm">
-                              <strong>{guessed.modelFamily}</strong>
-                              {guessed.version ? ` · ${guessed.version}` : ''}
-                              {guessed.revision ? ` (${guessed.revision})` : ''}
+                              {st?.catalogLabel ? (
+                                <strong>{st.catalogLabel}</strong>
+                              ) : (
+                                <>
+                                  <strong>{guessed.modelFamily}</strong>
+                                  {guessed.version ? ` · ${guessed.version}` : ''}
+                                  {guessed.revision ? ` (${guessed.revision})` : ''}
+                                </>
+                              )}
                             </td>
                             <td className="col-right mono tabular-nums drive-col-hide-sm">
                               {f.size ? formatBytes(f.size) : '—'}

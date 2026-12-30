@@ -1,5 +1,6 @@
 import type {DiagramCacheStats, MasterCatalogIndex, PlatePin} from '../types/catalog';
 import {
+  createEmptyMasterIndex,
   mergeMasterIndexes,
   resolveCatalogAssetUrl,
   resolveIndexUrl,
@@ -12,6 +13,8 @@ const STORE_INDEX = 'indexStore';
 const STORE_DIAGRAMS = 'diagramCache';
 const STORE_PINS = 'platePins';
 const MASTER_KEY = 'master';
+const CATALOG_RESET_EPOCH_KEY = 'md_catalogos_2r_reset_epoch';
+const CATALOG_RESET_EPOCH = '2026-12-30_clean_start';
 
 interface CachedDiagramRecord {
   key: string;
@@ -315,10 +318,64 @@ export async function clearDiagramCache(): Promise<void> {
 }
 
 /**
+ * Clears all stored catalogs, cached WebP diagrams, and plate pins to start from a clean slate.
+ */
+export async function resetAllCatalogData(): Promise<MasterCatalogIndex> {
+  for (const url of objectUrlMemory.values()) {
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      // ignore
+    }
+  }
+  objectUrlMemory.clear();
+  lastTouchMemory.clear();
+  bytesByKeyCache = new Map();
+  bytesTotalCache = 0;
+
+  const empty = createEmptyMasterIndex();
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction([STORE_INDEX, STORE_DIAGRAMS, STORE_PINS], 'readwrite');
+    tx.objectStore(STORE_INDEX).put(empty, MASTER_KEY);
+    tx.objectStore(STORE_DIAGRAMS).clear();
+    tx.objectStore(STORE_PINS).clear();
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('No se pudieron limpiar los catálogos.'));
+  });
+  return empty;
+}
+
+/**
+ * Runs a one-time clean-slate reset per epoch so previously cached catalogs
+ * in existing browsers/PWAs are purged automatically once.
+ */
+export async function ensureCleanCatalogEpoch(): Promise<boolean> {
+  try {
+    if (localStorage.getItem(CATALOG_RESET_EPOCH_KEY) === CATALOG_RESET_EPOCH) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  try {
+    await resetAllCatalogData();
+    try {
+      localStorage.setItem(CATALOG_RESET_EPOCH_KEY, CATALOG_RESET_EPOCH);
+    } catch {
+      // ignore storage errors
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Checks leading magic bytes of a Blob so corrupt/truncated or raw FlateDecode
  * buffers mistakenly stored with an image MIME type are never handed to <img>.
  */
-async function isSupportedImageBlob(blob: Blob): Promise<boolean> {
+export async function isSupportedImageBlob(blob: Blob): Promise<boolean> {
   if (!blob || blob.size < 12) return false;
   try {
     const head = new Uint8Array(await blob.slice(0, 16).arrayBuffer());
@@ -409,13 +466,25 @@ export async function getCachedDiagramObjectUrl(
   if (!res.ok) {
     throw new Error(
       res.status === 404
-        ? 'No se encontró la imagen de esta lámina. Si fue importada desde Drive, vuelve a importarla en Ajustes → Sincronizar ahora.'
+        ? 'No se encontró la imagen de esta lámina en el dispositivo. Si fue importada desde Drive, vuelve a importarla en Ajustes → Reimportar / Sincronizar.'
         : `No se pudo cargar el diagrama (${res.status}).`,
+    );
+  }
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  if (contentType.includes('text/html')) {
+    throw new Error(
+      'No se encontró la imagen de esta lámina en el dispositivo ni en el servidor. Vuelve a importar este PDF desde Ajustes.',
     );
   }
   const blob = await res.blob();
   if (!(await isSupportedImageBlob(blob))) {
-    throw new Error('La imagen recibida no es válida o está dañada. Vuelve a importar el PDF desde Ajustes → Sincronizar ahora.');
+    const firstByte = blob.size > 0 ? new Uint8Array(await blob.slice(0, 1).arrayBuffer())[0] : 0;
+    if (firstByte === 0x3c) {
+      throw new Error(
+        'No se encontró la imagen de esta lámina en el dispositivo ni en el servidor. Vuelve a importar este PDF desde Ajustes.',
+      );
+    }
+    throw new Error('La imagen recibida no es válida o está dañada. Vuelve a importar el PDF desde Ajustes.');
   }
   const objUrl = URL.createObjectURL(blob);
   setMemoryUrl(cacheKey, objUrl);
@@ -560,6 +629,33 @@ export async function getCachedBlobUrlIfPresent(
   }
 }
 
+/**
+ * Returns the raw validated Blob from IndexedDB without allocating an object URL.
+ * Ideal for bulk ZIP export with minimal memory overhead.
+ */
+export async function getDiagramBlobIfPresent(
+  baseUrl: string,
+  imagePath: string,
+): Promise<Blob | null> {
+  if (!imagePath) return null;
+  const cacheKey = resolveCatalogAssetUrl(baseUrl, imagePath);
+  try {
+    const db = await openDb();
+    const record: CachedDiagramRecord | undefined = await new Promise((resolve) => {
+      const tx = db.transaction(STORE_DIAGRAMS, 'readonly');
+      const req = tx.objectStore(STORE_DIAGRAMS).get(cacheKey);
+      req.onsuccess = () => resolve(req.result as CachedDiagramRecord | undefined);
+      req.onerror = () => resolve(undefined);
+    });
+    if (record?.blob && (await isSupportedImageBlob(record.blob))) {
+      return record.blob;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export interface PrefetchProgress {
   done: number;
   total: number;
@@ -622,26 +718,31 @@ export async function prefetchAllCatalogAssets(
       const item = missing[cursor++];
       try {
         const res = await fetch(item.key, {signal});
-        if (!res.ok) {
+        const contentType = (res.headers.get('content-type') || '').toLowerCase();
+        if (!res.ok || contentType.includes('text/html')) {
           failed += 1;
         } else {
           const blob = await res.blob();
-          const now = Date.now();
-          const rec: CachedDiagramRecord = {
-            key: item.key,
-            blob,
-            bytes: blob.size,
-            lastAccessedAt: now,
-          };
-          await new Promise<void>((resolve, reject) => {
-            const tx = db.transaction(STORE_DIAGRAMS, 'readwrite');
-            tx.objectStore(STORE_DIAGRAMS).put(rec);
-            tx.oncomplete = () => resolve();
-            tx.onerror = () => reject(tx.error);
-          });
-          lastTouchMemory.set(item.key, now);
-          recordCachedBytes(item.key, blob.size);
-          bytesDownloaded += blob.size;
+          if (!(await isSupportedImageBlob(blob))) {
+            failed += 1;
+          } else {
+            const now = Date.now();
+            const rec: CachedDiagramRecord = {
+              key: item.key,
+              blob,
+              bytes: blob.size,
+              lastAccessedAt: now,
+            };
+            await new Promise<void>((resolve, reject) => {
+              const tx = db.transaction(STORE_DIAGRAMS, 'readwrite');
+              tx.objectStore(STORE_DIAGRAMS).put(rec);
+              tx.oncomplete = () => resolve();
+              tx.onerror = () => reject(tx.error);
+            });
+            lastTouchMemory.set(item.key, now);
+            recordCachedBytes(item.key, blob.size);
+            bytesDownloaded += blob.size;
+          }
         }
       } catch (err: any) {
         if (signal?.aborted || err?.name === 'AbortError') {

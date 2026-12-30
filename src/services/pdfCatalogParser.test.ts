@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import zlib from 'node:zlib';
 import {
   inferMetaFromFilename,
+  isLikelyPartCode,
   parseMdSuitePdfStructure,
   slugify,
   unescapePdfStr,
@@ -316,5 +317,286 @@ test('parseMdSuitePdfStructure rejects garbage cover titles, extracts /Im1 JPEG,
   assert.equal(parsed.plates[0].titleEs, 'RUEDA TRASERA');
   assert.ok(parsed.plates[0].rawImageBytes && parsed.plates[0].rawImageBytes[0] === 0xff);
   assert.equal(parsed.plates[1].rawImageBytes, null);
+});
+
+test('parseMdSuitePdfStructure prevents shifted English descriptions from creating phantom part rows', async () => {
+  assert.equal(isLikelyPartCode('JZ511021'), true);
+  assert.equal(isLikelyPartCode('59040038'), true);
+  assert.equal(isLikelyPartCode('36PD0062'), true);
+  assert.equal(isLikelyPartCode('COVER CYLINDER HEAD'), false);
+  assert.equal(isLikelyPartCode('BOLT FLANGE'), false);
+  assert.equal(isLikelyPartCode('GASKETHEADCOVER'), false);
+
+  const coverStream = zlib.deflateSync(Buffer.from('BT /F1 20 Tf [(Pulsar 180)] TJ ET', 'latin1'));
+  // Simulate shifted English descriptions at x=508 (inside [450, 515)) above real codes
+  const plateStream = zlib.deflateSync(
+    Buffer.from(
+      [
+        'BT',
+        '1 0 0 1 430 562 Tm (L\\301MINA 1) Tj',
+        '1 0 0 1 480 564 Tm (Cover Cylinder Head) Tj',
+        '1 0 0 1 480 515 Tm (TAPA DE CABEZA) Tj',
+        '1 0 0 1 508 486 Tm (COVER CYLINDER HEAD) Tj',
+        '1 0 0 1 430 480 Tm (1) Tj',
+        '1 0 0 1 460 480 Tm (JZ511021) Tj',
+        '1 0 0 1 516 474 Tm (Tapa cilindro cabeza) Tj',
+        '1 0 0 1 720 480 Tm (1) Tj',
+        '1 0 0 1 755 480 Tm (Re-introduced) Tj',
+        '1 0 0 1 508 446 Tm (BOLT FLANGE) Tj',
+        '1 0 0 1 430 440 Tm (3) Tj',
+        '1 0 0 1 460 440 Tm (59040038) Tj',
+        '1 0 0 1 516 434 Tm (Tornillo con ceja) Tj',
+        '1 0 0 1 720 440 Tm (1) Tj',
+        '1 0 0 1 508 406 Tm (GASKET HEAD COVER) Tj',
+        '1 0 0 1 430 400 Tm (4) Tj',
+        '1 0 0 1 460 400 Tm (JD511010) Tj',
+        '1 0 0 1 516 394 Tm (Empaque cabeza tapa) Tj',
+        '1 0 0 1 720 400 Tm (1) Tj',
+        'ET',
+      ].join('\n'),
+      'latin1',
+    ),
+  );
+
+  const chunks: Buffer[] = [Buffer.from('%PDF-1.4\n', 'latin1')];
+  const pushObj = (id: number, body: Buffer | string) => {
+    chunks.push(Buffer.from(`${id} 0 obj\n`, 'latin1'));
+    chunks.push(typeof body === 'string' ? Buffer.from(body, 'latin1') : body);
+    chunks.push(Buffer.from('\nendobj\n', 'latin1'));
+  };
+  const makeStream = (dict: string, data: Buffer) =>
+    Buffer.concat([
+      Buffer.from(`<< ${dict} /Length ${data.length} >>\nstream\n`, 'latin1'),
+      data,
+      Buffer.from('\nendstream', 'latin1'),
+    ]);
+
+  pushObj(1, '<< /Type /Pages /Kids [2 0 R 3 0 R] /Count 2 >>');
+  pushObj(2, '<< /Type /Page /Parent 1 0 R /Contents 5 0 R >>');
+  pushObj(3, '<< /Type /Page /Parent 1 0 R /Contents 6 0 R >>');
+  pushObj(5, makeStream('/Filter /FlateDecode', coverStream));
+  pushObj(6, makeStream('/Filter /FlateDecode', plateStream));
+  chunks.push(Buffer.from('%%EOF\n', 'latin1'));
+
+  const parsed = await parseMdSuitePdfStructure(
+    new Uint8Array(Buffer.concat(chunks)),
+    'Pulsar_180_2022_ES.pdf',
+  );
+  assert.equal(parsed.plates.length, 1);
+  assert.equal(parsed.plates[0].titleEs, 'TAPA DE CABEZA');
+  assert.equal(parsed.plates[0].rows.length, 3);
+  assert.equal(parsed.plates[0].rows[0].code, 'JZ511021');
+  assert.equal(parsed.plates[0].rows[0].descEn, 'COVER CYLINDER HEAD');
+  assert.equal(parsed.plates[0].rows[0].descEs, 'Tapa cilindro cabeza');
+  assert.equal(parsed.plates[0].rows[0].notes, 'Re-introduced');
+  assert.equal(parsed.plates[0].rows[1].code, '59040038');
+  assert.equal(parsed.plates[0].rows[1].descEn, 'BOLT FLANGE');
+  assert.equal(parsed.plates[0].rows[2].code, 'JD511010');
+  assert.equal(parsed.plates[0].rows[2].descEn, 'GASKET HEAD COVER');
+});
+
+test('parseMdSuitePdfStructure extracts raw FlateDecode RGB image inside a Form XObject on 2nd spread page', async () => {
+  const coverStream = zlib.deflateSync(Buffer.from('BT /F1 20 Tf [(Dominar 400)] TJ ET', 'latin1'));
+  // First spread page has NO image; second spread page wraps a 40x40 RGB PNG-predicted image inside a /Subtype /Form
+  const p2Text = zlib.deflateSync(
+    Buffer.from(
+      [
+        'BT',
+        '1 0 0 1 430 562 Tm (L\\301MINA 1) Tj',
+        '1 0 0 1 480 564 Tm (Cylinder Head) Tj',
+        '1 0 0 1 430 480 Tm (1) Tj',
+        '1 0 0 1 460 480 Tm (JF511001) Tj',
+        '1 0 0 1 525 486 Tm (HEAD) Tj',
+        '1 0 0 1 525 474 Tm (Cabeza) Tj',
+        '1 0 0 1 720 480 Tm (1) Tj',
+        'ET',
+      ].join('\n'),
+      'latin1',
+    ),
+  );
+  const p3Text = zlib.deflateSync(
+    Buffer.from(
+      [
+        'BT',
+        '1 0 0 1 430 562 Tm (L\\301MINA 1) Tj',
+        '1 0 0 1 480 564 Tm (Cylinder Head) Tj',
+        '1 0 0 1 430 480 Tm (2) Tj',
+        '1 0 0 1 460 480 Tm (JF511002) Tj',
+        '1 0 0 1 525 486 Tm (BOLT) Tj',
+        '1 0 0 1 525 474 Tm (Tornillo) Tj',
+        '1 0 0 1 720 480 Tm (2) Tj',
+        'ET',
+        '/Fm1 Do',
+      ].join('\n'),
+      'latin1',
+    ),
+  );
+
+  const W = 40;
+  const H = 40;
+  const stride = W * 3 + 1;
+  const predicted = Buffer.alloc(H * stride, 0);
+  // Row 0 filter=0 (None), solid dark blue RGB(10, 30, 60); rows 1..H-1 filter=2 (Up)
+  for (let x = 0; x < W; x++) {
+    predicted[1 + x * 3] = 10;
+    predicted[1 + x * 3 + 1] = 30;
+    predicted[1 + x * 3 + 2] = 60;
+  }
+  for (let y = 1; y < H; y++) {
+    predicted[y * stride] = 2;
+  }
+  const flatePixels = zlib.deflateSync(predicted);
+  const formContent = Buffer.from('/ImInner Do\n', 'latin1');
+
+  const chunks: Buffer[] = [Buffer.from('%PDF-1.4\n', 'latin1')];
+  const pushObj = (id: number, body: Buffer | string) => {
+    chunks.push(Buffer.from(`${id} 0 obj\n`, 'latin1'));
+    chunks.push(typeof body === 'string' ? Buffer.from(body, 'latin1') : body);
+    chunks.push(Buffer.from('\nendobj\n', 'latin1'));
+  };
+  const makeStream = (dict: string, data: Buffer) =>
+    Buffer.concat([
+      Buffer.from(`<< ${dict} /Length ${data.length} >>\nstream\n`, 'latin1'),
+      data,
+      Buffer.from('\nendstream', 'latin1'),
+    ]);
+
+  pushObj(1, '<< /Type /Pages /Kids [2 0 R 3 0 R 4 0 R] /Count 3 >>');
+  pushObj(2, '<< /Type /Page /Parent 1 0 R /Contents 5 0 R >>');
+  pushObj(3, '<< /Type /Page /Parent 1 0 R /Contents 6 0 R >>');
+  pushObj(4, '<< /Type /Page /Parent 1 0 R /Resources << /XObject << /Fm1 8 0 R >> >> /Contents 7 0 R >>');
+  pushObj(5, makeStream('/Filter /FlateDecode', coverStream));
+  pushObj(6, makeStream('/Filter /FlateDecode', p2Text));
+  pushObj(7, makeStream('/Filter /FlateDecode', p3Text));
+  pushObj(
+    8,
+    Buffer.concat([
+      Buffer.from(
+        `<< /Type /XObject /Subtype /Form /Resources << /XObject << /ImInner 9 0 R >> >> /Length ${formContent.length} >>\nstream\n`,
+        'latin1',
+      ),
+      formContent,
+      Buffer.from('\nendstream', 'latin1'),
+    ]),
+  );
+  pushObj(
+    9,
+    makeStream(
+      `/Type /XObject /Subtype /Image /Width ${W} /Height ${H} /BitsPerComponent 8 /ColorSpace /DeviceRGB /Filter /FlateDecode /DecodeParms << /Predictor 12 /Colors 3 /Columns ${W} >>`,
+      flatePixels,
+    ),
+  );
+  chunks.push(Buffer.from('%%EOF\n', 'latin1'));
+
+  const parsed = await parseMdSuitePdfStructure(
+    new Uint8Array(Buffer.concat(chunks)),
+    'Dominar_400_2023_ES.pdf',
+  );
+  assert.equal(parsed.plates.length, 1);
+  assert.deepEqual(parsed.plates[0].pdfSpreadPages, [2, 3]);
+  assert.equal(parsed.plates[0].rawImageBytes, null);
+  assert.ok(parsed.plates[0].rawFlateImage);
+  assert.equal(parsed.plates[0].rawFlateImage.width, W);
+  assert.equal(parsed.plates[0].rawFlateImage.height, H);
+  assert.equal(parsed.plates[0].rawFlateImage.channels, 3);
+  // Verify PNG Up predictor reconstructed bottom row pixel accurately
+  const lastPixelOff = ((H - 1) * W + (W - 1)) * 3;
+  assert.equal(parsed.plates[0].rawFlateImage.pixels[lastPixelOff], 10);
+  assert.equal(parsed.plates[0].rawFlateImage.pixels[lastPixelOff + 1], 30);
+  assert.equal(parsed.plates[0].rawFlateImage.pixels[lastPixelOff + 2], 60);
+});
+
+test('inferMetaFromFilename picks the real motorcycle from cover description or catalog filename', () => {
+  // Generic cover header falls back cleanly to the filename description
+  const fromFile = inferMetaFromFilename(
+    'Catalogo_BAJAJ_Discover_125_ST__2022_05__ES.pdf',
+    'SPARE PARTS CATALOGUE',
+  );
+  assert.equal(fromFile.modelFamily, 'Discover');
+  assert.equal(fromFile.version, '125 ST');
+  assert.equal(fromFile.revision, '2022-05');
+  assert.equal(fromFile.name, 'Discover 125 ST 2022 05');
+
+  // Generic filename uses the cover motorcycle description + cover revision date
+  const fromCover = inferMetaFromFilename(
+    'DOC_0042.pdf',
+    'BAJAJ AUTO LTD. - Avenger 220 Cruise',
+    'August 2023',
+  );
+  assert.equal(fromCover.modelFamily, 'Avenger');
+  assert.equal(fromCover.version, '220 Cruise');
+  assert.equal(fromCover.year, '2023');
+  assert.equal(fromCover.revision, '2023-08');
+  assert.equal(fromCover.name, 'Avenger 220 Cruise (2023-08)');
+
+  // More descriptive filename variant beats shorter cover title for same family
+  const richerFile = inferMetaFromFilename(
+    'Pulsar_NS_200_BS6_ABS_2024_03_ES.pdf',
+    'Pulsar 200',
+  );
+  assert.equal(richerFile.modelFamily, 'Pulsar');
+  assert.equal(richerFile.version, 'NS 200 BS6 ABS');
+});
+
+test('extractCoverTitle skips boilerplate headers and picks the motorcycle title by font size and model match', async () => {
+  const coverStream = zlib.deflateSync(
+    Buffer.from(
+      [
+        'BT',
+        '/F1 14 Tf (BAJAJ AUTO LTD.) Tj',
+        '/F1 18 Tf (SPARE PARTS CATALOGUE) Tj',
+        '/F1 10 Tf (All Rights Reserved) Tj',
+        '/F2 30 Tf [(Pulsar ) -5 (NS 200 BS6)] TJ',
+        '/F1 12 Tf (August 2023) Tj',
+        'ET',
+      ].join('\n'),
+      'latin1',
+    ),
+  );
+  const plateStream = zlib.deflateSync(
+    Buffer.from(
+      [
+        'BT',
+        '1 0 0 1 430 562 Tm (L\\301MINA 1) Tj',
+        '1 0 0 1 480 564 Tm (Cylinder Head) Tj',
+        '1 0 0 1 430 480 Tm (1) Tj',
+        '1 0 0 1 460 480 Tm (JL511001) Tj',
+        '1 0 0 1 525 486 Tm (HEAD) Tj',
+        '1 0 0 1 525 474 Tm (Cabeza) Tj',
+        '1 0 0 1 720 480 Tm (1) Tj',
+        'ET',
+      ].join('\n'),
+      'latin1',
+    ),
+  );
+
+  const chunks: Buffer[] = [Buffer.from('%PDF-1.4\n', 'latin1')];
+  const pushObj = (id: number, body: Buffer | string) => {
+    chunks.push(Buffer.from(`${id} 0 obj\n`, 'latin1'));
+    chunks.push(typeof body === 'string' ? Buffer.from(body, 'latin1') : body);
+    chunks.push(Buffer.from('\nendobj\n', 'latin1'));
+  };
+  const makeStream = (dict: string, data: Buffer) =>
+    Buffer.concat([
+      Buffer.from(`<< ${dict} /Length ${data.length} >>\nstream\n`, 'latin1'),
+      data,
+      Buffer.from('\nendstream', 'latin1'),
+    ]);
+
+  pushObj(1, '<< /Type /Pages /Kids [2 0 R 3 0 R] /Count 2 >>');
+  pushObj(2, '<< /Type /Page /Parent 1 0 R /Contents 5 0 R >>');
+  pushObj(3, '<< /Type /Page /Parent 1 0 R /Contents 6 0 R >>');
+  pushObj(5, makeStream('/Filter /FlateDecode', coverStream));
+  pushObj(6, makeStream('/Filter /FlateDecode', plateStream));
+  chunks.push(Buffer.from('%%EOF\n', 'latin1'));
+
+  const parsed = await parseMdSuitePdfStructure(
+    new Uint8Array(Buffer.concat(chunks)),
+    'catalogo_sin_nombre.pdf',
+  );
+  assert.equal(parsed.meta.modelFamily, 'Pulsar');
+  assert.equal(parsed.meta.version, 'NS 200 BS6');
+  assert.equal(parsed.meta.revision, '2023-08');
+  assert.equal(parsed.meta.name, 'Pulsar NS 200 BS6 (2023-08)');
 });
 

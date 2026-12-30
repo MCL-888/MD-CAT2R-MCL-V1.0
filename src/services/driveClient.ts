@@ -9,10 +9,13 @@ export interface DriveFileItem {
   size?: number;
   modifiedTime?: string;
   parents?: string[];
-  webViewLink?: string;
   shared?: boolean;
   /** Relative subfolder path when discovered via recursive scan (empty for root folder files) */
   folderPath?: string;
+}
+
+function isValidDriveId(id: string): boolean {
+  return /^[a-zA-Z0-9_-]{3,}$/.test(id);
 }
 
 export class DriveAuthError extends Error {
@@ -158,8 +161,11 @@ export async function getDriveFolderMeta(
   folderId: string,
   signal?: AbortSignal,
 ): Promise<DriveFileItem> {
+  if (!isValidDriveId(folderId)) {
+    throw new Error('ID de carpeta de Drive inválido.');
+  }
   const params = new URLSearchParams({
-    fields: 'id,name,mimeType,parents,webViewLink,shortcutDetails',
+    fields: 'id,name,mimeType,parents,shortcutDetails',
     supportsAllDrives: 'true',
   });
   const data = await driveFetchJson(
@@ -215,7 +221,7 @@ export async function listDrivePdfsInFolder(
   do {
     const params = new URLSearchParams({
       q: `'${escapeDriveQueryValue(folderId)}' in parents and mimeType = 'application/pdf' and trashed = false`,
-      fields: 'files(id,name,mimeType,size,modifiedTime,webViewLink),nextPageToken',
+      fields: 'files(id,name,mimeType,size,modifiedTime),nextPageToken',
       orderBy: 'name',
       pageSize: '100',
       supportsAllDrives: 'true',
@@ -238,7 +244,6 @@ export async function listDrivePdfsInFolder(
         mimeType: String(f.mimeType || 'application/pdf'),
         size: f.size !== undefined ? Number(f.size) : undefined,
         modifiedTime: f.modifiedTime ? String(f.modifiedTime) : undefined,
-        webViewLink: f.webViewLink ? String(f.webViewLink) : undefined,
       });
     }
     pageToken = data?.nextPageToken ? String(data.nextPageToken) : undefined;
@@ -275,7 +280,7 @@ export async function listDrivePdfsRecursive(
     do {
       const params = new URLSearchParams({
         q: `'${escapeDriveQueryValue(current.id)}' in parents and trashed = false and (mimeType = 'application/pdf' or mimeType = 'application/vnd.google-apps.folder' or mimeType = 'application/vnd.google-apps.shortcut')`,
-        fields: 'files(id,name,mimeType,size,modifiedTime,webViewLink,shortcutDetails),nextPageToken',
+        fields: 'files(id,name,mimeType,size,modifiedTime,shortcutDetails),nextPageToken',
         orderBy: 'folder,name',
         pageSize: '100',
         supportsAllDrives: 'true',
@@ -310,7 +315,6 @@ export async function listDrivePdfsRecursive(
             mimeType: 'application/pdf',
             size: f.size !== undefined ? Number(f.size) : undefined,
             modifiedTime: f.modifiedTime ? String(f.modifiedTime) : undefined,
-            webViewLink: f.webViewLink ? String(f.webViewLink) : undefined,
             folderPath: current.path || undefined,
           });
         } else if (
@@ -343,6 +347,9 @@ export async function downloadDrivePdfBytes(
   signal?: AbortSignal,
   timeoutMs = 60000,
 ): Promise<Uint8Array> {
+  if (!isValidDriveId(fileId)) {
+    throw new Error('ID de archivo de Drive inválido.');
+  }
   const localAbort = new AbortController();
   let timedOut = false;
   const onParentAbort = () => localAbort.abort(signal?.reason);

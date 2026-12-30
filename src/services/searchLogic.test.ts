@@ -6,6 +6,7 @@ import {
   countUnsupportedNon2RCatalogs,
   getDistinctModelFamilies,
   getPrimaryQty,
+  inferModelFamily,
   mergeMasterIndexes,
   normalizePartCode,
   parseCodeFromQueryString,
@@ -411,4 +412,110 @@ test('validateMasterIndex heals corrupted invisible catalog names, modelFamily, 
   assert.equal(healed.plates[0].titleEs, 'Crankcase');
 });
 
+test('validateMasterIndex removes phantom description-only rows and recalculates partCount', () => {
+  const healed = validateMasterIndex({
+    schemaVersion: 1,
+    generatedAt: '2026-12-29T00:00:00Z',
+    catalogs: [
+      {
+        id: 'pulsar_180_2022',
+        name: 'Pulsar 180 (2022)',
+        segment: '2R',
+        modelFamily: 'Pulsar',
+        plateCount: 1,
+        partCount: 4,
+      },
+    ],
+    plates: [
+      {
+        id: 'pulsar_180_2022::p001',
+        catalogId: 'pulsar_180_2022',
+        plateNo: '1',
+        titleEn: 'Cover Cylinder Head',
+        titleEs: 'Cover Cylinder Head',
+        imagePath: 'plates/pulsar_180_2022/plate_001.webp',
+        width: 800,
+        height: 600,
+        pdfSpreadPages: [12],
+      },
+    ],
+    parts: [
+      {
+        code: 'COVERCYLINDERHEAD',
+        catalogId: 'pulsar_180_2022',
+        plateId: 'pulsar_180_2022::p001',
+        figNo: '',
+        descEn: '',
+        descEs: '',
+        qty: {std: '1'},
+      },
+      {
+        code: 'JZ511021',
+        catalogId: 'pulsar_180_2022',
+        plateId: 'pulsar_180_2022::p001',
+        figNo: '1',
+        descEn: '',
+        descEs: 'Tapa cilindro cabeza',
+        qty: {std: '1'},
+        notes: 'Re-introduced',
+      },
+      {
+        code: 'BOLTFLANGE',
+        catalogId: 'pulsar_180_2022',
+        plateId: 'pulsar_180_2022::p001',
+        figNo: '',
+        descEn: '',
+        descEs: '',
+        qty: {std: '1'},
+      },
+      {
+        code: '59040038',
+        catalogId: 'pulsar_180_2022',
+        plateId: 'pulsar_180_2022::p001',
+        figNo: '3',
+        descEn: '',
+        descEs: 'Tornillo con ceja',
+        qty: {std: '1'},
+      },
+    ],
+  });
+  assert.equal(healed.parts.length, 2);
+  assert.deepEqual(healed.parts.map((p) => p.code), ['JZ511021', '59040038']);
+  assert.equal(healed.catalogs[0].partCount, 2);
+});
 
+test('inferModelFamily ignores boilerplate words and extracts known 2R motorcycle family', () => {
+  assert.equal(
+    inferModelFamily({
+      id: 'catalogo_bajaj_boxer_bm_150_2022',
+      name: 'Catálogo Bajaj Boxer BM 150 (2022)',
+      modelFamily: 'Catálogo',
+    }),
+    'Boxer',
+  );
+  assert.equal(
+    inferModelFamily({
+      id: 'spare_parts_platina_100',
+      name: 'Spare Parts Platina 100 ES',
+      modelFamily: 'Bajaj',
+    }),
+    'Platina',
+  );
+});
+
+test('resolveCatalogAssetUrl and resolveIndexUrl strip traversal segments and block unsafe schemes', () => {
+  assert.equal(
+    resolveCatalogAssetUrl('./catalog-data/', '../../etc/passwd'),
+    './catalog-data/etc/passwd',
+  );
+  assert.equal(
+    resolveCatalogAssetUrl('./catalog-data/', 'javascript:alert(1)'),
+    './catalog-data/',
+  );
+  assert.equal(
+    resolveCatalogAssetUrl('javascript:alert(1)', 'plates/a/p1.webp'),
+    './catalog-data/plates/a/p1.webp',
+  );
+  assert.equal(resolveIndexUrl('javascript:alert(1)'), './catalog-data/catalog_index.json');
+  assert.equal(resolveIndexUrl('//evil.example.com/index.json'), './catalog-data/catalog_index.json');
+});
